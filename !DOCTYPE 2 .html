@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Skipper - Télécommande bateau</title>
+
+<style>
+body {
+    font-family: 'Segoe UI', sans-serif;
+    background: #0f172a;
+    color: #f8fafc;
+    text-align: center;
+    padding: 15px;
+    margin: 0;
+    user-select: none;
+}
+
+.container {
+    max-width: 420px;
+    margin: auto;
+    background: #1e293b;
+    padding: 20px;
+    border-radius: 16px;
+    box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+}
+
+h2 {
+    color: #38bdf8;
+    font-size: 1.4rem;
+}
+
+button {
+    background: #0284c7;
+    color: white;
+    border: none;
+    padding: 14px;
+    font-size: 16px;
+    font-weight: bold;
+    border-radius: 8px;
+    width: 100%;
+    margin-bottom: 15px;
+    cursor: pointer;
+}
+
+.connected {
+    background: #16a34a !important;
+}
+
+.control-group {
+    background: #0f172a;
+    padding: 15px;
+    border-radius: 10px;
+    margin: 15px 0;
+    text-align: left;
+}
+
+label {
+    font-weight: bold;
+    display: block;
+    margin-bottom: 12px;
+    color: #cbd5e1;
+}
+
+.value-display {
+    float: right;
+    color: #38bdf8;
+}
+
+input[type=range] {
+    width: 100%;
+    height: 14px;
+    cursor: pointer;
+}
+
+.btn-urgence {
+    background: #dc2626;
+    margin-top: 10px;
+}
+
+.status {
+    font-size: 0.9rem;
+    color: #94a3b8;
+    margin-top: 10px;
+    padding: 10px;
+    background: #0f172a;
+    border-radius: 6px;
+}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+    <h2>⛵ Skipper - Télécommande</h2>
+
+    <button id="btnConnexion">
+        Se connecter au Bateau
+    </button>
+
+    <div class="control-group">
+        <label for="sliderGouvernail">
+            Gouvernail
+            <span class="value-display">
+                <span id="valGouvernail">90</span>°
+            </span>
+        </label>
+
+        <input
+            type="range"
+            id="sliderGouvernail"
+            min="55"
+            max="125"
+            value="90">
+    </div>
+
+    <div class="control-group">
+        <label for="sliderMoteur">
+            Puissance Hélice
+            <span class="value-display">
+                <span id="valMoteur">0</span>%
+            </span>
+        </label>
+
+        <input
+            type="range"
+            id="sliderMoteur"
+            min="0"
+            max="100"
+            value="0">
+    </div>
+
+    <button class="btn-urgence" id="btnStop">
+        STOP URGENCE
+    </button>
+
+    <div class="status" id="statusText">
+        Statut : Déconnecté du bateau
+    </div>
+
+</div>
+
+<script>
+
+// =====================================
+// IDENTIFIANTS BLUETOOTH UART MICRO:BIT
+// =====================================
+
+const SERVICE_UUID =
+    "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+
+const RX_UUID =
+    "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+
+// =====================================
+// VARIABLES
+// =====================================
+
+let bluetoothDevice = null;
+let gattCharacteristic = null;
+
+let dernierEnvoi = 0;
+let fileEnvoi = Promise.resolve();
+
+// =====================================
+// ELEMENTS HTML
+// =====================================
+
+const btnConnexion =
+    document.getElementById("btnConnexion");
+
+const sliderGouvernail =
+    document.getElementById("sliderGouvernail");
+
+const sliderMoteur =
+    document.getElementById("sliderMoteur");
+
+const valGouvernail =
+    document.getElementById("valGouvernail");
+
+const valMoteur =
+    document.getElementById("valMoteur");
+
+const statusText =
+    document.getElementById("statusText");
+
+const btnStop =
+    document.getElementById("btnStop");
+
+// =====================================
+// EVENEMENTS
+// =====================================
+
+btnConnexion.addEventListener("click", toggleConnexion);
+
+sliderGouvernail.addEventListener(
+    "input",
+    mettreAJourControles
+);
+
+sliderMoteur.addEventListener(
+    "input",
+    mettreAJourControles
+);
+
+sliderGouvernail.addEventListener(
+    "change",
+    centrerBarreAuto
+);
+
+sliderGouvernail.addEventListener(
+    "touchend",
+    centrerBarreAuto
+);
+
+sliderGouvernail.addEventListener(
+    "mouseup",
+    centrerBarreAuto
+);
+
+btnStop.addEventListener("click", arretUrgence);
+
+// =====================================
+// CONVERSION DU GOUVERNAIL
+// =====================================
+
+function convertirSafran(angle) {
+
+    angle = Number(angle);
+
+    if (angle >= 90) {
+        return Math.round(
+            (angle - 90) * 100 / 35
+        );
+    }
+
+    return Math.round(
+        (angle - 90) * 100 / 35
+    );
+}
+
+// =====================================
+// ENVOI BLUETOOTH
+// =====================================
+
+function envoyerCommande(commande) {
+
+    if (!gattCharacteristic) {
+        return Promise.resolve();
+    }
+
+    fileEnvoi = fileEnvoi.then(async () => {
+
+        if (
+            !gattCharacteristic ||
+            !bluetoothDevice ||
+            !bluetoothDevice.gatt.connected
+        ) {
+            return;
+        }
+
+        const donnees = new TextEncoder().encode(
+            commande + "\n"
+        );
+
+        if (
+            gattCharacteristic.writeValueWithResponse
+        ) {
+            await gattCharacteristic.writeValueWithResponse(
+                donnees
+            );
+
+        } else if (
+            gattCharacteristic.writeValueWithoutResponse
+        ) {
+            await gattCharacteristic.writeValueWithoutResponse(
+                donnees
+            );
+
+        } else {
+            await gattCharacteristic.writeValue(
+                donnees
+            );
+        }
+
+    }).catch(erreur => {
+
+        console.error("Erreur Bluetooth :", erreur);
+
+        statusText.innerText =
+            "Erreur d'envoi : " + erreur.message;
+    });
+
+    return fileEnvoi;
+}
+
+// =====================================
+// TRANSMISSION DES COMMANDES
+// =====================================
+
+function transmettreCommandes() {
+
+    if (
+        !bluetoothDevice ||
+        !bluetoothDevice.gatt.connected
+    ) {
+        return;
+    }
+
+    const angle = Number(sliderGouvernail.value);
+
+    const safran = convertirSafran(angle);
+
+    const moteur = Number(sliderMoteur.value);
+
+    // Commande du gouvernail
+    envoyerCommande("A" + safran);
+
+    // Commande du moteur
+    envoyerCommande("M" + moteur);
+}
+
+// =====================================
+// ACTUALISATION DES CURSEURS
+// =====================================
+
+function mettreAJourControles() {
+
+    valGouvernail.innerText =
+        sliderGouvernail.value;
+
+    valMoteur.innerText =
+        sliderMoteur.value;
+
+    const maintenant = Date.now();
+
+    if (maintenant - dernierEnvoi >= 50) {
+
+        dernierEnvoi = maintenant;
+
+        transmettreCommandes();
+    }
+}
+
+// =====================================
+// CENTRAGE AUTOMATIQUE DU GOUVERNAIL
+// =====================================
+
+function centrerBarreAuto() {
+
+    sliderGouvernail.value = 90;
+
+    valGouvernail.innerText = "90";
+
+    transmettreCommandes();
+}
+
+// =====================================
+// CONNEXION BLUETOOTH
+// =====================================
+
+async function toggleConnexion() {
+
+    if (
+        bluetoothDevice &&
+        bluetoothDevice.gatt.connected
+    ) {
+        bluetoothDevice.gatt.disconnect();
+        return;
+    }
+
+    try {
+
+        if (!navigator.bluetooth) {
+            throw new Error(
+                "Bluetooth non disponible. Utilise Bluefy."
+            );
+        }
+
+        statusText.innerText =
+            "Recherche du micro:bit...";
+
+        bluetoothDevice =
+            await navigator.bluetooth.requestDevice({
+
+                acceptAllDevices: true,
+
+                optionalServices: [SERVICE_UUID]
+            });
+
+        bluetoothDevice.addEventListener(
+            "gattserverdisconnected",
+            onDeconnexion
+        );
+
+        statusText.innerText =
+            "Connexion au micro:bit...";
+
+        const server =
+            await bluetoothDevice.gatt.connect();
+
+        statusText.innerText =
+            "Recherche du service UART...";
+
+        const service =
+            await server.getPrimaryService(SERVICE_UUID);
+
+        gattCharacteristic =
+            await service.getCharacteristic(RX_UUID);
+
+        btnConnexion.innerText = "Déconnecter";
+
+        btnConnexion.classList.add("connected");
+
+        sliderGouvernail.value = 90;
+        sliderMoteur.value = 0;
+
+        valGouvernail.innerText = "90";
+        valMoteur.innerText = "0";
+
+        statusText.innerText =
+            "Connecté au bateau !";
+
+        // Arrêt de sécurité à la connexion
+        await envoyerCommande("S");
+
+    } catch (erreur) {
+
+        console.error("Erreur Bluetooth :", erreur);
+
+        statusText.innerText =
+            "Erreur : " + erreur.message;
+
+        gattCharacteristic = null;
+    }
+}
+
+// =====================================
+// DECONNEXION
+// =====================================
+
+function onDeconnexion() {
+
+    gattCharacteristic = null;
+
+    sliderGouvernail.value = 90;
+    sliderMoteur.value = 0;
+
+    valGouvernail.innerText = "90";
+    valMoteur.innerText = "0";
+
+    btnConnexion.innerText =
+        "Se connecter au Bateau";
+
+    btnConnexion.classList.remove("connected");
+
+    statusText.innerText =
+        "Déconnecté du bateau";
+}
+
+// =====================================
+// ARRET D'URGENCE
+// =====================================
+
+function arretUrgence() {
+
+    sliderGouvernail.value = 90;
+    sliderMoteur.value = 0;
+
+    valGouvernail.innerText = "90";
+    valMoteur.innerText = "0";
+
+    if (
+        bluetoothDevice &&
+        bluetoothDevice.gatt.connected
+    ) {
+
+        envoyerCommande("S");
+
+        statusText.innerText =
+            "ARRÊT D'URGENCE ENVOYÉ";
+
+    } else {
+
+        statusText.innerText =
+            "Bateau déconnecté";
+    }
+}
+
+</script>
+
+</body>
+</html>
